@@ -34,9 +34,28 @@ def _slug(title: str) -> str:
 
 
 def _card(title: str) -> dict | None:
+    """Only return a card committed for the currently tracked conversation.
+    The state file, not the possibly older status heartbeat, owns send/answer
+    correlation. Legacy cards are deliberately unverified after upgrade."""
     f = REPLIES / _slug(title) / "latest.json"
     try:
-        return json.loads(f.read_text())
+        card = json.loads(f.read_text())
+        state = json.loads((ROOT / "state.json").read_text())
+        c = _status().get("chats", {}).get(title, {})
+        st = state[c["id"]]
+        task = st.get("reply_task", {})
+        if (not card.get("verified") or card.get("id") != c["id"]
+                or card.get("chat") != title or task.get("pending")
+                or not card.get("user_key") or not card.get("answer_key")
+                or card["user_key"] != st.get("verified_user_key")
+                or st.get("card_sig", [])[:2] != [card["answer_key"], card["user_key"]]):
+            return None
+        # A matching task must agree on both request and normalized prompt.
+        if task.get("user_key") == card["user_key"] and (
+                card.get("request_id") != task.get("request_id")
+                or card.get("prompt_sha256") != task.get("prompt_sha256")):
+            return None
+        return card
     except Exception:
         return None
 
@@ -78,6 +97,7 @@ def chats() -> str:
     for t, c in s.get("chats", {}).items():
         flags = []
         if c.get("busy"): flags.append("busy")
+        if c.get("reply_pending"): flags.append("reply identity pending")
         if c.get("awaiting_s") is not None: flags.append(f"AWAITING {c['awaiting_s'] // 60}m")
         if c.get("blocked_for_s"): flags.append(f"blocked {c['blocked_for_s'] // 60}m (ChatGPT error)")
         out.append(f"{t} [{c.get('mode')}] iters={c.get('iters')} " + " ".join(flags))
@@ -90,7 +110,9 @@ def pending() -> list[dict]:
     out = []
     for t, c in _status().get("chats", {}).items():
         if c.get("awaiting_s") is not None:
-            card = _card(t) or {}
+            card = _card(t)
+            if not card:
+                continue
             card.pop("id", None); card.pop("file", None)
             card["awaiting_min"] = c["awaiting_s"] // 60
             out.append(card)
@@ -113,15 +135,20 @@ def read(chat: str, offset: int = 0, limit: int = 4000, fresh: bool = False) -> 
     """Text of the chat's last finished answer, in slices (offset/limit chars), so a long answer never floods the context. fresh=True makes the bot open the chat and re-read it."""
     t = _resolve(chat)
     f = None
-    if fresh or not _card(t):
+    card = _card(t)
+    if fresh or not card:
         r = _run({"kind": "read", "title": t}, 120)
-        if r.get("status") != "done":
-            return f"read failed: {r}"
+        if r.get("status") != "done" or not r.get("verified"):
+            return f"read unverified: {r}"
         f = Path(r["file"])
+        card = r
     else:
-        f = Path(_card(t)["file"])
+        f = Path(card["file"])
     text = f.read_text()
-    return f"[{f.name}: chars {offset}-{min(offset + limit, len(text))} of {len(text)}]\n" + text[offset:offset + limit]
+    return (f"[{f.name}: chars {offset}-{min(offset + limit, len(text))} of {len(text)}; "
+            f"request_id={card.get('request_id')}; user_key={card.get('user_key')}; "
+            f"answer_key={card.get('answer_key')}; prompt_sha256={card.get('prompt_sha256')}]\n"
+            + text[offset:offset + limit])
 
 
 @mcp.tool()
@@ -170,6 +197,8 @@ def set_mode(mode: str, chat: str = "", fallback_min: int = -1) -> dict:
 @mcp.tool()
 def result(id: str) -> dict:
     """Outcome of a command that send/handoff/new_chat returned as queued."""
+    if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{4}", id):
+        raise ValueError("invalid request id")
     f = RESULTS / (id + ".json")
     return json.loads(f.read_text()) if f.exists() else {"status": "pending"}
 

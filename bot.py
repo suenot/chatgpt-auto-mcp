@@ -195,12 +195,55 @@ class Bot:
     def slug(title: str) -> str:
         return re.sub(r"[^\w-]+", "_", title).strip("_") or "chat"
 
+    def begin_task(self, c: Chat, text: str, before: dict, request_id=None):
+        """Invalidate the old card BEFORE sending; ambiguous submit stays pending."""
+        st = self.state.chat(c.id)
+        st["reply_task"] = {"request_id": request_id,
+                            "prompt_sha256": cg.prompt_digest(text),
+                            "before_user_key": before.get("userKey"),
+                            "user_key": None, "pending": True}
+        st["awaiting_since"] = None
+        self.state.save()
+        self.write_status()
+
+    def reply_matches(self, c: Chat, s: dict) -> bool:
+        st = self.state.chat(c.id)
+        if s.get("path") != f"/c/{c.id}" or not s.get("idle") or s.get("role") != "assistant":
+            return False
+        if not s.get("lastKey") or not s.get("userKey"):
+            return False
+        task = st.get("reply_task")
+        if task and task.get("pending"):
+            return cg.matches_prompt(s, task)
+        # Never regress to a window before the last verified answer. A later
+        # user turn is allowed only if the previous user key precedes it.
+        floor = st.get("verified_user_key")
+        if floor and floor != s["userKey"]:
+            keys = s.get("unitKeys", [])
+            if floor not in keys or s["userKey"] not in keys or keys.index(floor) >= keys.index(s["userKey"]):
+                return False
+        return True
+
+    def verified_answer(self, c: Chat, s: dict):
+        if not self.reply_matches(c, s):
+            return None
+        m = cg.last_assistant(self.page)
+        if not m or m.get("key") != s["lastKey"] or m.get("userKey") != s["userKey"]:
+            return None
+        after = cg.status(self.page)
+        if not self.reply_matches(c, after) or cg.reply_signature(after) != cg.reply_signature(s):
+            return None
+        return m
+
     def capture(self, c: Chat, sig: tuple):
         """A finished answer in manual mode: save it, leave a short card, and wait for the orchestrator (MCP) to decide."""
-        m = cg.last_assistant(self.page)
-        if not m:
+        s = cg.status(self.page)
+        m = self.verified_answer(c, s)
+        if not m or cg.reply_signature(s) != sig:
             return
         st = self.state.chat(c.id)
+        task = st.get("reply_task")
+        request_id = task.get("request_id") if task and cg.matches_prompt(s, task) else None
         full = m["full"]
         n = st["replies"] = st.get("replies", 0) + 1
         d = REPLIES / self.slug(c.title); d.mkdir(parents=True, exist_ok=True)
@@ -208,13 +251,18 @@ class Bot:
         path.write_text(full)
         pictures = self.save_pictures(d / f"{n:04d}-img")
         tail = full[-400:]
-        card = {"chat": c.title, "id": c.id, "n": n, "at": datetime.now().isoformat(timespec="seconds"), "chars": len(full), "iters": st["iters"],
+        card = {"verified": True, "user_key": s["userKey"], "answer_key": s["lastKey"],
+                "request_id": request_id, "prompt_sha256": s["userHash"],
+                "chat": c.title, "id": c.id, "n": n, "at": datetime.now().isoformat(timespec="seconds"), "chars": len(full), "iters": st["iters"],
                 "ends_with_question": "?" in tail, "code_chars": len(m["code"] or ""), "head": full[:300],
                 "tail": tail if len(full) > 700 else "", "file": str(path), "pictures": pictures}
         tmp = d / "latest.tmp"
         tmp.write_text(json.dumps(card, ensure_ascii=False, indent=1))
         os.replace(tmp, d / "latest.json")
         st["card_sig"], st["awaiting_since"] = list(sig), time.time()
+        st["verified_user_key"] = s["userKey"]
+        if task and cg.matches_prompt(s, task):
+            task["user_key"], task["pending"] = s["userKey"], False
         self.state.save()
         log("CARD", c.title, "n=%d chars=%d question=%s" % (n, len(full), card["ends_with_question"]))
 
@@ -238,7 +286,7 @@ class Bot:
 
     def manual_visit(self, c: Chat, sig: tuple, now: float):
         st = self.state.chat(c.id)
-        if st.get("card_sig") != list(sig):
+        if st.get("card_sig") != list(sig) or st.get("reply_task", {}).get("pending"):
             self.capture(c, sig)
             return
         fb = self.mode_cfg().get("fallback_min")
@@ -268,7 +316,7 @@ class Bot:
              "chats": {c.title: {"id": c.id, "iters": self.state.chat(c.id)["iters"], "busy": c.last_busy is not None,
                                  "reply_in_s": round(c.due - now) if c.due else None,
                                  "blocked_for_s": round(c.blocked_until - now) if c.blocked_until > now else None, "fail_streak": c.fail_streak,
-                                 "mode": self.mode_of(c), "awaiting_s": round(now - self.state.chat(c.id)["awaiting_since"]) if self.state.chat(c.id).get("awaiting_since") else None,
+                                 "mode": self.mode_of(c), "reply_pending": bool(self.state.chat(c.id).get("reply_task", {}).get("pending")), "awaiting_s": round(now - self.state.chat(c.id)["awaiting_since"]) if self.state.chat(c.id).get("awaiting_since") else None,
                                  "last_seen_s_ago": round(now - c.last_visit) if c.last_visit else None} for c in self.chats.values()}}
         tmp = STATUS_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1))
@@ -323,7 +371,10 @@ class Bot:
                 return {"status": "dry-run"}
             pin = self.configured_mode(title) == "auto" and cmd.get("pin", True)
             new_id, _ = self.spawn(prompt, title, pin=pin)
-            return {"status": "done", "chat_id": new_id, "title": title, "pinned": pin}
+            self.state.chat(new_id)["reply_task"]["request_id"] = cmd.get("id")
+            self.state.save()
+            return {"status": "done", "chat_id": new_id, "title": title, "pinned": pin,
+                    "prompt_sha256": cg.prompt_digest(prompt), "reply_pending": True}
         if kind == "send":
             c = next((c for c in self.chats.values() if c.title.lower() == cmd["title"].strip().lower()), None)
             if not c:
@@ -339,17 +390,35 @@ class Bot:
                 cg.clear_draft(self.page)
             elif s["draft"]:
                 return {"status": "failed", "error": "draft in composer, not overwriting (pass replace_draft)"}
-            try: cg.read_through(self.page, self.rng)
-            except Exception: pass
-            if not cg.send_message(self.page, cmd["text"], rng=self.rng):
-                return {"status": "failed", "error": "send not confirmed"}
-            c.sched_sig, c.due = None, None
             st = self.state.chat(c.id)
+            if st.get("reply_task", {}).get("pending"):
+                # If a previous send was not conclusively answered, do not append
+                # another task or retry an ambiguous submission automatically.
+                if self.verified_answer(c, s):
+                    self.capture(c, cg.reply_signature(s))
+                if st.get("reply_task", {}).get("pending"):
+                    return {"status": "retry"}
+            if not self.verified_answer(c, s):
+                return {"status": "retry"}
+            self.begin_task(c, cmd["text"], s, cmd.get("id"))
+            try:
+                confirmed = cg.send_message(self.page, cmd["text"], paste=True, rng=self.rng)
+                sent = cg.status(self.page) if confirmed else {}
+            except Exception:
+                return {"status": "unverified", "error": "submission outcome unknown; do not resend; inspect chat"}
+            if not confirmed:
+                return {"status": "unverified", "error": "submission not confirmed; do not resend; inspect chat"}
+            if not cg.matches_prompt(sent, st["reply_task"]):
+                return {"status": "unverified", "error": "new prompt identity not confirmed; do not resend"}
+            st["reply_task"]["user_key"] = sent["userKey"]
+            c.sched_sig, c.due = None, None
             st["awaiting_since"] = None
             if cmd.get("count", True):
                 st["iters"] += 1
             self.state.save()
-            return {"status": "done", "chat_id": c.id}
+            self.write_status()
+            return {"status": "done", "chat_id": c.id, "user_key": sent["userKey"],
+                    "prompt_sha256": st["reply_task"]["prompt_sha256"]}
         if kind in ("read", "dismiss", "handoff"):
             c = next((c for c in self.chats.values() if c.title.lower() == cmd["title"].strip().lower()), None)
             if not c:
@@ -365,18 +434,36 @@ class Bot:
             if not s["idle"]:
                 return {"status": "retry"}
             if kind == "read":
-                m = cg.last_assistant(self.page)
+                m = self.verified_answer(c, s)
                 if not m:
-                    return {"status": "failed", "error": "no assistant message"}
+                    return {"status": "retry"}
+                if st.get("card_sig") != list(cg.reply_signature(s)) or st.get("reply_task", {}).get("pending"):
+                    self.capture(c, cg.reply_signature(s))
+                if st.get("reply_task", {}).get("pending"):
+                    return {"status": "retry"}
                 d = REPLIES / self.slug(c.title); d.mkdir(parents=True, exist_ok=True)
-                (d / "read.md").write_text(m["full"])
-                return {"status": "done", "chat_id": c.id, "chars": len(m["full"]), "file": str(d / "read.md")}
+                # Use a unique immutable file for each read receipt.
+                f = d / ("read-" + cmd.get("id", str(time.time_ns())) + ".md")
+                f.write_text(m["full"])
+                self.write_status()
+                return {"status": "done", "chat_id": c.id, "chars": len(m["full"]),
+                        "verified": True, "user_key": s["userKey"], "answer_key": s["lastKey"],
+                        "prompt_sha256": s["userHash"],
+                        "request_id": st.get("reply_task", {}).get("request_id") if cg.matches_prompt(s, st.get("reply_task", {})) else None,
+                        "file": str(f)}
+            if not self.verified_answer(c, s):
+                return {"status": "retry"}
             # handoff: first call asks the chat for a continuation prompt, second call (after its reply) opens the new chat
             if not st["handoff_requested"]:
                 if s["draft"]:
                     return {"status": "failed", "error": "draft in composer, not overwriting"}
-                if not cg.send_message(self.page, HANDOFF_REQUEST, rng=self.rng):
-                    return {"status": "failed", "error": "send not confirmed"}
+                self.begin_task(c, HANDOFF_REQUEST, s, cmd.get("id"))
+                if not cg.send_message(self.page, HANDOFF_REQUEST, paste=True, rng=self.rng):
+                    return {"status": "unverified", "error": "handoff submission not confirmed; do not resend"}
+                sent = cg.status(self.page)
+                if not cg.matches_prompt(sent, st["reply_task"]):
+                    return {"status": "unverified", "error": "handoff prompt identity not confirmed"}
+                st["reply_task"]["user_key"] = sent["userKey"]
                 st["handoff_requested"], st["awaiting_since"] = True, None
                 c.sched_sig, c.due = None, None
                 self.state.save()
@@ -409,6 +496,8 @@ class Bot:
         n = self.state.chat(new_id, title)
         n["effort"] = cfg.get("effort")
         n["tracked"] = not pin
+        n["reply_task"] = {"request_id": None, "prompt_sha256": cg.prompt_digest(prompt),
+                           "before_user_key": None, "user_key": None, "pending": True}
         if inherited_mode is not None:
             n["inherited_mode"] = inherited_mode
         self.state.save()
@@ -449,7 +538,7 @@ class Bot:
         log("seen", c.title, "idle=%s role=%s units=%d len=%d effort=%s draft=%r" % (s2["idle"], s2["role"], s2["nUnits"], s2["textLen"], s2["effort"], (s2["draft"] or "")[:20]))
         if s2["alerts"]:
             log("ALERT on", c.title, s2["alerts"])
-        if not s2["idle"] or (s["nUnits"], s["textLen"]) != (s2["nUnits"], s2["textLen"]):
+        if not s2["idle"] or cg.reply_signature(s) != cg.reply_signature(s2):
             sig = str(sorted((b["l"], b["t"]) for b in s2["btns"]))
             if c.last_busy is None:
                 log("busy", c.title, sig)
@@ -463,10 +552,19 @@ class Bot:
         c.warned = False
         if s2["effort"] in ("low", "medium", "high"):
             self.state.chat(c.id)["effort"] = s2["effort"]
-        sig = (s2["nUnits"], s2["textLen"])
+        if not self.reply_matches(c, s2):
+            log("reply unverified", c.title)
+            c.last_busy, c.due, c.sched_sig = None, None, None
+            return
+        c.last_busy = None
+        sig = cg.reply_signature(s2)
         if self.mode_of(c) == "manual":
             c.due = None
             return self.manual_visit(c, sig, now)
+        if self.state.chat(c.id).get("reply_task", {}).get("pending"):
+            self.capture(c, sig)
+            if self.state.chat(c.id).get("reply_task", {}).get("pending"):
+                return
         if sig != c.sched_sig:
             # finished somewhere between the last visit that saw it busy and now
             est = c.last_busy + (now - c.last_busy) / 2 if c.last_busy else now
@@ -506,7 +604,16 @@ class Bot:
         if self.dry:
             return
         try:
-            ok = cg.send_message(self.page, text, rng=self.rng)
+            s = cg.status(self.page)
+            if not self.verified_answer(c, s):
+                return
+            self.begin_task(c, text, s)
+            ok = cg.send_message(self.page, text, paste=True, rng=self.rng)
+            if ok:
+                sent = cg.status(self.page)
+                ok = cg.matches_prompt(sent, st["reply_task"])
+                if ok:
+                    st["reply_task"]["user_key"] = sent["userKey"]
         except Exception as e:
             log("send failed", c.title, str(e)[:200]); return
         if not ok:
@@ -522,6 +629,8 @@ class Bot:
 
     def handoff(self, c: Chat):
         st = self.state.chat(c.id)
+        # The caller has verified the current reply; direct calls still use
+        # the same guarded tail rather than an earlier assistant message.
         prompt = cg.extract_prompt(self.page)
         if not prompt or len(prompt) < 200:
             log("HANDOFF: prompt missing/too short, asking again later", c.title, len(prompt or ""))

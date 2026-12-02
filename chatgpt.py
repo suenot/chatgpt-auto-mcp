@@ -6,6 +6,7 @@ restricted to VISIBLE elements; never take the first match of a bare selector.
 from __future__ import annotations
 
 import base64
+import hashlib
 import logging
 import random
 import re
@@ -35,10 +36,16 @@ STATUS_JS = """(sel) => {
   const btns = trail ? [...trail.querySelectorAll('button')].map(b => ({l: b.getAttribute('aria-label') || '', t: b.getAttribute('data-testid') || '', d: b.getAttribute('aria-disabled') === 'true' || b.disabled})) : [];
   const units = [...document.querySelectorAll('[data-chatgpt-search-unit-key]')].filter(vis).filter(e => /:(user|assistant)$/.test(e.getAttribute('data-chatgpt-search-unit-key')));
   const last = units[units.length - 1];
+  const users = units.filter(e => e.getAttribute('data-chatgpt-search-unit-key').endsWith(':user'));
+  const user = users[users.length - 1];
   const role = last ? last.getAttribute('data-chatgpt-search-unit-key').split(':').pop() : null;
   const txt = last ? last.innerText : '';
   const eff = root ? root.querySelector('[data-selected-reasoning-effort]') : null;
-  return {composer: !!comp, draft: comp ? comp.innerText.replace(/\\n$/, '').trim() : null, btns, nUnits: units.length, role,
+  return {lastKey: last ? last.getAttribute('data-chatgpt-search-unit-key') : null,
+          userKey: user ? user.getAttribute('data-chatgpt-search-unit-key') : null,
+          userText: user ? user.innerText : '',
+          unitKeys: units.map(e => e.getAttribute('data-chatgpt-search-unit-key')),
+          composer: !!comp, draft: comp ? comp.innerText.replace(/\\n$/, '').trim() : null, btns, nUnits: units.length, role,
           textLen: txt.length, textTail: txt.slice(-80), effort: eff ? eff.dataset.selectedReasoningEffort : null, path: location.pathname,
           alerts: [...document.querySelectorAll('[role=alert]')].filter(vis).map(e => e.innerText.slice(0, 100))};
 }""" % VIS
@@ -67,10 +74,15 @@ IMAGE_SIGS = {b"\x89PNG": ".png", b"\xff\xd8\xff": ".jpg", b"RIFF": ".webp", b"G
 
 LAST_ASSISTANT_JS = """() => {
   %s
-  const units = [...document.querySelectorAll('[data-chatgpt-search-unit-key$=":assistant"]')].filter(vis);
-  const u = units[units.length - 1]; if (!u) return null;
+  const units = [...document.querySelectorAll('[data-chatgpt-search-unit-key]')].filter(vis)
+    .filter(e => /:(user|assistant)$/.test(e.getAttribute('data-chatgpt-search-unit-key')));
+  const u = units[units.length - 1];
+  if (!u || !u.getAttribute('data-chatgpt-search-unit-key').endsWith(':assistant')) return null;
+  const user = units.filter(e => e.getAttribute('data-chatgpt-search-unit-key').endsWith(':user')).pop();
   const codes = [...u.querySelectorAll('pre')].map(p => (p.querySelector('code') || p).innerText).sort((a, b) => b.length - a.length);
-  return {code: codes[0] || null, full: u.innerText.replace(/^ChatGPT said:\\s*/, '').trim()};
+  return {key: u.getAttribute('data-chatgpt-search-unit-key'),
+    userKey: user ? user.getAttribute('data-chatgpt-search-unit-key') : null,
+    code: codes[0] || null, full: u.innerText.replace(/^ChatGPT said:\\s*/, '').trim()};
 }""" % VIS
 
 UNIT_KEYS_JS = """() => { %s return [...document.querySelectorAll('[data-chatgpt-search-unit-key]')].filter(vis).map(e => e.getAttribute('data-chatgpt-search-unit-key')); }""" % VIS
@@ -118,10 +130,35 @@ def wait_for(page, js: str, arg=None, timeout: float = 30.0, poll: float = 0.5, 
     raise TimeoutError(f"timed out after {timeout:.0f}s waiting for {what}")
 
 
+def prompt_digest(text: str) -> str:
+    """Digest normalized visible prompt; no prompt body is persisted in state."""
+    return hashlib.sha256(" ".join(text.split()).encode("utf-8")).hexdigest()
+
+
+def user_digest(text: str) -> str:
+    # The accessible message wrapper includes the ordinary UI heading.
+    clean = re.sub(r"^(?:You said:|Вы сказали:)\s*", "", text.strip(), count=1)
+    # Observed full prompt followed by the expanded/collapsed UI affordance.
+    # Never accept a truncated prefix: the remaining digest must match exactly.
+    clean = re.sub(r"\s+…\s+Show more$", "", clean)
+    return prompt_digest(clean)
+
+
+def matches_prompt(s: dict, task: dict) -> bool:
+    return bool(s.get("userKey") and s["userKey"] != task.get("before_user_key")
+                and (not task.get("user_key") or s["userKey"] == task["user_key"])
+                and s.get("userHash") == task.get("prompt_sha256"))
+
+
+def reply_signature(s: dict) -> tuple:
+    return (s.get("lastKey"), s.get("userKey"), s.get("textLen"))
+
+
 def status(page) -> dict:
     s = page.evaluate(STATUS_JS, COMPOSER)
     s["idle"] = bool(s["composer"]) and any(b["l"] in IDLE_LABELS and not b["d"] for b in s["btns"]) \
         and not any(re.search("stop", b["l"] + b["t"], re.I) for b in s["btns"])
+    s["userHash"] = user_digest(s.pop("userText", ""))
     return s
 
 
@@ -129,24 +166,54 @@ TRY_AGAIN_CLICKS = 3      # per visit, in total; after that the bot backs off (s
 
 
 def visit_chat(page, chat_id: str, rng: random.Random | None = None) -> None:
-    """Open a chat in the one and only tab: use its sidebar link or open its URL."""
-    rng = rng or random.Random()
-    budget = [TRY_AGAIN_CLICKS]
+    """Open a fresh document, then settle at the conversation end.
+
+    Sidebar SPA navigation has returned older mounted message windows while
+    reporting the correct route and an idle composer. A full navigation drops
+    those cached windows; never click a retry/generate button during reading.
+    """
+    if not re.fullmatch(r"[0-9a-zA-Z-]+", chat_id):
+        raise ValueError("invalid chat id")
+    page.goto(f"{HOME}c/{chat_id}", wait_until="domcontentloaded", timeout=60000)
+    wait_for(page, "(id) => location.pathname === '/c/' + id", chat_id, 30, what="chat url")
+    wait_for(page, "(sel) => { %s return [...document.querySelectorAll(sel)].some(vis); }" % VIS,
+             COMPOSER, 60, what="visible composer")
+    wait_for(page, "() => { %s return [...document.querySelectorAll('[data-chatgpt-search-unit-key]')].some(vis); }" % VIS,
+             timeout=45, what="this chat's messages")
+    if not settle_tail(page):
+        raise TimeoutError("conversation tail did not settle")
     if page.evaluate("() => location.pathname") != f"/c/{chat_id}":
-        prev = page.evaluate(UNIT_KEYS_JS)
-        link = page.locator(f'a[href="/c/{chat_id}"]:visible').first
-        if link.count():
-            link.click()
-        else:
-            page.goto(f"{HOME}c/{chat_id}", wait_until="commit", timeout=60000)
-        wait_for(page, "(id) => location.pathname === '/c/' + id", chat_id, 30, what="chat url")
-    else:
-        prev = []
-    wait_for(page, "(sel) => { %s return [...document.querySelectorAll(sel)].some(vis); }" % VIS, COMPOSER, 60, what="visible composer", retry=budget)
-    # the previous chat's messages must be gone before we trust what we read
-    wait_for(page, "(prev) => { %s const ks = [...document.querySelectorAll('[data-chatgpt-search-unit-key]')].filter(vis).map(e => e.getAttribute('data-chatgpt-search-unit-key')); return ks.length > 0 && ks.every(k => !prev.includes(k)); }" % VIS,
-             prev, 45, what="this chat's messages", retry=budget)
-    time.sleep(rng.uniform(1.5, 3.0))
+        raise RuntimeError("conversation route changed")
+
+
+TAIL_SCROLL_JS = """() => {
+  %s
+  const u = [...document.querySelectorAll('[data-chatgpt-search-unit-key]')].filter(vis).pop();
+  if (!u) return null;
+  for(let e=u; e && e!==document.documentElement; e=e.parentElement) {
+    const s=getComputedStyle(e);
+    if (/(auto|scroll)/.test(s.overflowY) && e.scrollHeight>e.clientHeight+4) {
+      e.scrollTop=e.scrollHeight;
+      return {height:e.scrollHeight, top:e.scrollTop, client:e.clientHeight};
+    }
+  }
+  return {height:0,top:0,client:0};
+}""" % VIS
+
+
+def settle_tail(page, attempts=8) -> bool:
+    previous = None
+    for _ in range(attempts):
+        pos = page.evaluate(TAIL_SCROLL_JS)
+        time.sleep(.8)
+        s = status(page)
+        sig = (s.get("lastKey"), s.get("userKey"), s.get("nUnits"), s.get("idle"),
+               pos.get("height") if pos else None)
+        if (pos is not None and pos["height"] - pos["top"] - pos["client"] <= 8
+                and sig == previous and s.get("lastKey") and s.get("userKey")):
+            return True
+        previous = sig
+    return False
 
 
 SCROLL_JS = """() => {
@@ -268,7 +335,8 @@ def send_message(page, text: str, *, paste: bool = False, rng: random.Random | N
     page.locator(VCOMPOSER).first.click()
     if page.evaluate(COMPOSER_TEXT_JS, COMPOSER):
         return False                       # somebody's draft: never overwrite it
-    n0 = page.evaluate(STATUS_JS, COMPOSER)["nUnits"]
+    before = status(page)
+    expected = {"before_user_key": before.get("userKey"), "prompt_sha256": prompt_digest(text)}
     if paste:
         insert_paragraphs(page, text)
     else:
@@ -279,7 +347,7 @@ def send_message(page, text: str, *, paste: bool = False, rng: random.Random | N
     for _ in range(20):
         time.sleep(1)
         s = status(page)
-        if s["nUnits"] > n0 or (not s["idle"] and not s["draft"]):
+        if matches_prompt(s, expected) and not s["draft"]:
             return True
     return False
 

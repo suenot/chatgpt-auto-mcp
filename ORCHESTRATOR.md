@@ -57,3 +57,9 @@ first and read long replies in slices. Hand off to a new chat only when
 needed, with a verified continuation brief. Do not imply that this MCP
 provides a persistent autonomous reasoning loop when no orchestrator
 session is active.
+
+### Reply identity / stale browser windows
+- A send receipt is delivery evidence, not a finished research result. New sends carry request ID, normalized prompt SHA256 and user message key. A cached card must be verified and correlate with the active request and conversation; a pending or ambiguous submission invalidates the previous card.
+- `read(fresh=True)` opens a fresh conversation document and settles at the tail; its result includes request/user/answer identity. Do not accept a stale answer, a mismatched prompt, or a queued/unverified read as a completed task. If a submit is unverified, inspect the existing chat; do not resubmit automatically.
+- A manually appended task outside MCP can be observed when the previous verified user key is visible earlier in the new transcript. If the chronology cannot be established, fail closed rather than infer freshness.
+- For comparison with Gemini, use the exact same research prompt and independent answers. A provider error is not a second opinion; record it separately.
