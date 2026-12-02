@@ -185,7 +185,7 @@ class Bot:
 
     def mode_of(self, c: Chat) -> str:
         m = self.mode_cfg()
-        return m.get("chats", {}).get(c.title) or m.get("default") or "auto"
+        return m.get("chats", {}).get(c.title) or m.get("default") or "manual"
 
     @staticmethod
     def slug(title: str) -> str:

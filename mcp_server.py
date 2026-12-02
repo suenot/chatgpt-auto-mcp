@@ -18,7 +18,8 @@ import task
 from runtime_paths import ROOT
 STATUS, MODE, REPLIES, RESULTS = ROOT / "status.json", ROOT / "mode.json", ROOT / "replies", ROOT / "results"
 
-mcp = FastMCP("chatgpt-bot")
+ORCHESTRATOR_INSTRUCTIONS = Path(__file__).resolve().with_name("ORCHESTRATOR.md").read_text(encoding="utf-8")
+mcp = FastMCP("chatgpt-bot", instructions=ORCHESTRATOR_INSTRUCTIONS)
 
 
 def _status() -> dict:
@@ -66,7 +67,7 @@ def _cfg() -> dict:
     try:
         return json.loads(MODE.read_text())
     except Exception:
-        return {"default": "auto", "fallback_min": None, "chats": {}}
+        return {"default": "manual", "fallback_min": None, "chats": {}}
 
 
 @mcp.tool()
