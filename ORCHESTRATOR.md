@@ -14,6 +14,8 @@ MCP commands and collects replies.
   orchestration session, wait() may be used for the next reply. Decide the
   next concrete task before calling send(), handoff(), new_chat(), or
   dismiss(). An idle orchestrator means workers wait.
+- MCP-created manual chats are tracked by ID without pinning, including
+  after a worker restart.
 - Give each independent workstream its own chat, Git branch/worktree,
   and status/brief file. Update status after each decision; verify evidence,
   tests and integration before declaring completion.

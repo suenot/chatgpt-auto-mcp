@@ -129,12 +129,12 @@ TRY_AGAIN_CLICKS = 3      # per visit, in total; after that the bot backs off (s
 
 
 def visit_chat(page, chat_id: str, rng: random.Random | None = None) -> None:
-    """Open a chat in the one and only tab: click its pinned sidebar link like a person (SPA route, no reload)."""
+    """Open a chat in the one and only tab: use its sidebar link or open its URL."""
     rng = rng or random.Random()
     budget = [TRY_AGAIN_CLICKS]
     if page.evaluate("() => location.pathname") != f"/c/{chat_id}":
         prev = page.evaluate(UNIT_KEYS_JS)
-        link = page.locator(f'[data-sidebar-project-container-id="pinned"] a[href="/c/{chat_id}"]').first
+        link = page.locator(f'a[href="/c/{chat_id}"]:visible').first
         if link.count():
             link.click()
         else:

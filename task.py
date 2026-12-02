@@ -1,11 +1,11 @@
 """Delegate work to the running bot (bot.py picks commands up within seconds, no restart needed).
 
-  .venv/bin/python task.py new "logo ideas 1" tasks/logo-ideas-1.md [--no-pin] [--wait]   new chat, first message = file, renamed, pinned
+  .venv/bin/python task.py new "logo ideas 1" tasks/logo-ideas-1.md [--no-pin] [--wait]   new tracked chat, first message = file
   .venv/bin/python task.py send "research 2" "text to type" [--wait]                        type a message into a watched chat
   .venv/bin/python task.py status                                                         watched chats + pending commands
   .venv/bin/python task.py result <id>                                                    outcome of a command
 
-A new chat becomes a normal watched chat: the bot keeps it moving and hands it off to "<title> 2" after 3 continues.
+New chats are pinned only in auto mode, unless --no-pin is passed.
 """
 from __future__ import annotations
 

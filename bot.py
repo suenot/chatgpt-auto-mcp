@@ -1,7 +1,4 @@
-"""Keep pinned ChatGPT chats moving. ONE Camoufox window, ONE tab: the bot walks through the pinned chats
-by clicking them in the sidebar. After a chat finishes an answer it waits 30-120 s, then types a short
-'continue' like a person. After ITERATIONS continues it asks for a hand-off prompt, starts the next chat
-(same title, number + 1), pins it and unpins the old one.
+"""Collect replies from MCP tasks and continue chats in auto mode in one Camoufox tab.
 
 Run:  .venv/bin/python bot.py [--dry-run] [--only "research 2"]     Stop: touch STOP, or Ctrl+C
 """
@@ -140,7 +137,7 @@ class Bot:
         time.sleep(wait)
         try:
             self.page.goto(cg.HOME, wait_until="commit", timeout=60000)
-            self.page.wait_for_selector(cg.PINNED_LINKS, timeout=60000)
+            self.page.wait_for_selector(cg.VCOMPOSER, timeout=60000)
             log("recover: home is back")
             self.fails = 0
         except Exception as e:
@@ -153,27 +150,31 @@ class Bot:
                 try: p.close()
                 except Exception: pass
 
-    # ---- pinned chats -------------------------------------------------
-    def refresh_pinned(self):
+    def refresh_chats(self):
         try:
             pins = cg.pinned(self.page)
         except Exception as e:
             log("pinned list failed:", str(e)[:100])
-            return
-        if not pins and not self.chats:
-            return
-        if self.only:
-            pins = [p for p in pins if p["title"] == self.only]
-        ids = {p["id"] for p in pins}
-        for p in pins:
-            st = self.state.chat(p["id"], p["title"])
-            if p["id"] not in self.chats and not st["retired"]:
-                log("watch", p["title"], p["id"], "iters=%d" % st["iters"])
-                self.chats[p["id"]] = Chat(p["id"], p["title"])
-        for cid in list(self.chats):
-            if cid not in ids:
-                log("unpinned, stop watching", self.chats[cid].title)
-                del self.chats[cid]
+            pins = None
+
+        if pins is not None:
+            for pin in pins:
+                self.state.chat(pin["id"], pin["title"])
+
+        watched = {pin["id"] for pin in pins or []}
+        if pins is None:
+            watched.update(self.chats)
+        watched.update(cid for cid, st in self.state.d.items() if st.get("tracked"))
+
+        for cid, st in self.state.d.items():
+            title = st["title"]
+            if cid not in watched or st["retired"] or (self.only and title != self.only):
+                self.chats.pop(cid, None)
+            elif cid in self.chats:
+                self.chats[cid].title = title
+            else:
+                log("watch", title, cid, "iters=%d" % st["iters"])
+                self.chats[cid] = Chat(cid, title)
         self.state.save()
 
     # ---- manual (orchestrated) mode ----------------------------------------
@@ -184,8 +185,11 @@ class Bot:
             return {}
 
     def mode_of(self, c: Chat) -> str:
+        return self.configured_mode(c.title, self.state.chat(c.id).get("inherited_mode"))
+
+    def configured_mode(self, title: str, inherited: str | None = None) -> str:
         m = self.mode_cfg()
-        return m.get("chats", {}).get(c.title) or m.get("default") or "manual"
+        return m.get("chats", {}).get(title) or inherited or m.get("default") or "manual"
 
     @staticmethod
     def slug(title: str) -> str:
@@ -300,6 +304,8 @@ class Bot:
                     res = {"status": "failed", "error": "chat stayed busy too long"}
                 else:
                     (INBOX / f.name).write_text(json.dumps(cmd, ensure_ascii=False)); return
+            if res.get("status") == "done" and cmd.get("kind") in ("new_chat", "handoff"):
+                self.write_status()
             res.update(id=cid, kind=cmd.get("kind"), at=datetime.now().isoformat(timespec="seconds"))
             (RESULTS / f"{cid}.json").write_text(json.dumps(res, ensure_ascii=False, indent=1))
             log("COMMAND", cid, res.get("status"), res.get("chat_id", ""), res.get("error", ""))
@@ -315,8 +321,9 @@ class Bot:
                 return {"status": "failed", "error": f"a watched chat named {title!r} already exists"}
             if self.dry:
                 return {"status": "dry-run"}
-            new_id, _ = self.spawn(prompt, title, pin=cmd.get("pin", True))
-            return {"status": "done", "chat_id": new_id, "title": title, "pinned": cmd.get("pin", True)}
+            pin = self.configured_mode(title) == "auto" and cmd.get("pin", True)
+            new_id, _ = self.spawn(prompt, title, pin=pin)
+            return {"status": "done", "chat_id": new_id, "title": title, "pinned": pin}
         if kind == "send":
             c = next((c for c in self.chats.values() if c.title.lower() == cmd["title"].strip().lower()), None)
             if not c:
@@ -378,8 +385,8 @@ class Bot:
             return {"status": "done" if st.get("retired") else "failed", "error": st.get("handoff_error", "") if not st.get("retired") else "", "title": cg.bump_title(c.title)}
         return {"status": "failed", "error": f"unknown command kind {kind!r}"}
 
-    def spawn(self, prompt: str, title: str, pin: bool = True) -> tuple[str, dict]:
-        """New chat with this first message (GPT-6.2, max effort), renamed to title and pinned. Raises on any failed step;
+    def spawn(self, prompt: str, title: str, *, pin: bool, inherited_mode: str | None = None) -> tuple[str, dict]:
+        """Create and track a renamed chat with the supplied first message. Raises on any failed step;
         the new chat id is put in the message so a half-made chat can be fixed by hand, never retried blindly."""
         page = self.page
         new_id, cfg = cg.create_chat(page, prompt, self.rng)
@@ -401,7 +408,12 @@ class Bot:
             raise RuntimeError(f"chat {new_id} was created but: {e}") from e
         n = self.state.chat(new_id, title)
         n["effort"] = cfg.get("effort")
+        n["tracked"] = not pin
+        if inherited_mode is not None:
+            n["inherited_mode"] = inherited_mode
         self.state.save()
+        if not self.only or title == self.only:
+            self.chats[new_id] = Chat(new_id, title)
         return new_id, cfg
 
     # ---- one visit -------------------------------------------------------
@@ -521,13 +533,15 @@ class Bot:
             return
         page = self.page
         try:
-            new_id, cfg = self.spawn(prompt, new_title)
-            cg.unpin_chat(page, c.id)
-            time.sleep(1.5)
-            if cg.is_pinned(page, c.id):
-                raise RuntimeError("old chat still pinned")
+            mode = self.mode_of(c)
+            pin = self.configured_mode(new_title, mode) == "auto"
+            new_id, _ = self.spawn(prompt, new_title, pin=pin, inherited_mode=mode)
+            if pin and cg.is_pinned(page, c.id):
+                cg.unpin_chat(page, c.id)
+                if cg.is_pinned(page, c.id):
+                    raise RuntimeError("old chat still pinned")
         except Exception as e:
-            log("HANDOFF FAILED, old chat stays pinned:", c.title, str(e)[:300])
+            log("HANDOFF FAILED:", c.title, str(e)[:300])
             st["handoff_error"] = str(e)[:200]
             try: page.screenshot(path=str(ROOT / "logs" / f"handoff-fail-{int(time.time())}.png"))
             except Exception: pass
@@ -540,7 +554,7 @@ class Bot:
     # ---- main loop ---------------------------------------------------------
     def run(self):
         self.page.goto(cg.HOME, wait_until="commit", timeout=60000)
-        self.page.wait_for_selector(cg.PINNED_LINKS, timeout=60000)
+        self.page.wait_for_selector(cg.VCOMPOSER, timeout=60000)
         time.sleep(2)
         while True:
             if STOP_FILE.exists():
@@ -550,13 +564,13 @@ class Bot:
                 if time.time() - self.loaded_at > 3 * 3600 and not any(c.due for c in self.chats.values()):
                     log("hourly-ish reload of home to drop cached chat views")
                     self.page.goto(cg.HOME, wait_until="commit", timeout=60000)
-                    self.page.wait_for_selector(cg.PINNED_LINKS, timeout=60000)
+                    self.page.wait_for_selector(cg.VCOMPOSER, timeout=60000)
                     self.loaded_at = time.time()
                 if not self.online():
                     self.fails += 1
                     log("offline, waiting")
                     time.sleep(self.rng.uniform(20, 40)); continue
-                self.refresh_pinned()
+                self.refresh_chats()
                 self.write_status()
                 self.process_inbox()
                 c = self.pick()
@@ -573,7 +587,7 @@ class Bot:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--only", help="watch only the pinned chat with this exact title")
+    ap.add_argument("--only", help="watch only the chat with this exact title")
     a = ap.parse_args()
     log("start", "dry-run" if a.dry_run else "LIVE", "only=%s" % a.only)
     with launch() as ctx:

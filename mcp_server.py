@@ -138,14 +138,14 @@ def dismiss(chat: str) -> dict:
 
 @mcp.tool()
 def handoff(chat: str) -> dict:
-    """Two-step hand-off to a fresh chat '<title> N+1'. First call asks the chat for a continuation prompt; after its reply is awaiting, call again: the bot opens the new chat with that prompt, pins it and unpins the old one."""
+    """Two-step hand-off to a fresh chat '<title> N+1'. First call asks the chat for a continuation prompt; after its reply is awaiting, call again: the bot opens and tracks the new chat with that prompt. Pinning is used for auto mode."""
     return _run({"kind": "handoff", "title": _resolve(chat)}, 400)
 
 
 @mcp.tool()
 def new_chat(title: str, prompt: str) -> dict:
-    """Create a new pinned chat (GPT-6.2, max effort) with this first message. It becomes a watched chat in the current default mode."""
-    return _run({"kind": "new_chat", "title": title, "prompt": prompt, "pin": True}, 420)
+    """Create and track a new chat (GPT-6.2, max effort). Manual tasks stay unpinned."""
+    return _run({"kind": "new_chat", "title": title, "prompt": prompt}, 420)
 
 
 @mcp.tool()
