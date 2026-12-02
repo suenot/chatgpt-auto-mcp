@@ -5,7 +5,7 @@
   .venv/bin/python task.py status                                                         watched chats + pending commands
   .venv/bin/python task.py result <id>                                                    outcome of a command
 
-A new chat becomes a normal watched chat: the bot keeps it moving and hands it off to "<title> 2" after 10 continues.
+A new chat becomes a normal watched chat: the bot keeps it moving and hands it off to "<title> 2" after 3 continues.
 """
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ import time
 import uuid
 from pathlib import Path
 
-ROOT = Path(__file__).parent
+from runtime_paths import ROOT
+
 INBOX, RESULTS = ROOT / "inbox", ROOT / "results"
 
 

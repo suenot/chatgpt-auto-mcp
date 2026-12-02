@@ -15,8 +15,7 @@ from pathlib import Path
 from mcp.server.fastmcp import FastMCP
 
 import task
-
-ROOT = Path(__file__).parent
+from runtime_paths import ROOT
 STATUS, MODE, REPLIES, RESULTS = ROOT / "status.json", ROOT / "mode.json", ROOT / "replies", ROOT / "results"
 
 mcp = FastMCP("chatgpt-bot")

@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from humantype import insert_paragraphs, type_human
+from runtime_paths import ROOT
 
 HOME = "https://chatgpt.com/"
 COMPOSER = '[contenteditable="true"][role="textbox"][aria-label="Ask ChatGPT"]'
@@ -398,7 +399,7 @@ def create_chat(page, prompt: str, rng: random.Random | None = None) -> tuple[st
 def dump_page(page, name: str) -> None:
     """Save the page HTML and a screenshot to logs/dump-<name>.{html,png} for diagnosing a failed step."""
     safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", name)[:80]
-    logs = Path(__file__).parent / "logs"
+    logs = ROOT / "logs"
     logs.mkdir(exist_ok=True)
     try:
         (logs / f"dump-{safe}.html").write_text(page.content(), encoding="utf-8")

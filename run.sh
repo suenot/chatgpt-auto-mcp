@@ -1,11 +1,17 @@
 #!/bin/sh
-# Keeps bot.py running: restarts it after a browser crash. Stop with: touch STOP (bot exits 0, loop ends).
-cd "$(dirname "$0")" || exit 1
+# Restart the bot on crashes. It exits cleanly when the runtime STOP file exists.
+source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
+runtime_dir=$source_dir
+if [ "${source_dir##*/}" = mcp ] && [ -f "$source_dir/../.gitmodules" ]; then
+    runtime_dir=$(CDPATH= cd -- "$source_dir/.." && pwd) || exit 1
+fi
+cd "${CHATGPT_AUTO_ROOT:-$runtime_dir}" || exit 1
+export CHATGPT_AUTO_ROOT="$PWD"
 mkdir -p logs
 while :; do
-    caffeinate -ims .venv/bin/python bot.py >> logs/stdout.log 2>&1
+    caffeinate -ims "$runtime_dir/.venv/bin/python" "$source_dir/bot.py" >> logs/stdout.log 2>&1
     code=$?
-    [ "$code" -eq 0 ] && break            # clean exit (STOP file)
+    [ "$code" -eq 0 ] && break
     echo "$(date '+%F %T') bot exited with $code, restarting in 20 s" >> logs/stdout.log
     sleep 20
 done

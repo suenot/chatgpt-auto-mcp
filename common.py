@@ -1,14 +1,14 @@
 """Shared Camoufox launcher: real macOS screen size, maximized window, persistent profile."""
 import re
 import subprocess
-from pathlib import Path
 
 from camoufox.fingerprints import Screen
 from camoufox.sync_api import Camoufox
 
-ROOT = Path(__file__).parent
+from runtime_paths import ROOT
+
 PROFILE = ROOT / "profile"
-PROFILE.mkdir(exist_ok=True)
+PROFILE.mkdir(parents=True, exist_ok=True)
 
 
 def screen_size() -> tuple[int, int]:
