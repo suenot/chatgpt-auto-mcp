@@ -11,3 +11,8 @@ replies/
 state.json
 logs/*.png
 logs/dump-*.html
+
+# runtime state with chat titles and private prompts: local only
+mode.json
+tasks/
+console/
