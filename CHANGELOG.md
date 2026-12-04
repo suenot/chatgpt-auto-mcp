@@ -4,6 +4,20 @@ ChatGPT Auto MCP: the browser worker (`bot.py`), the `task.py` CLI and the `chat
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-04
+
+### Changed
+- Code and data now live apart. Everything the worker writes (the signed-in browser profile, `mode.json`, `state.json`, `status.json`, `inbox/`, `results/`, `replies/`, `logs/`, `STOP`) goes to `~/.chatgpt-auto`, created readable by you only. Before, it went next to the code or to the workspace root. Your ChatGPT session can no longer end up in git, and a fresh clone or an update keeps your login. `CHATGPT_AUTO_ROOT` still overrides the folder. To keep data from 0.2.0, move it into `~/.chatgpt-auto` or point `CHATGPT_AUTO_ROOT` at the old folder.
+- `ORCHESTRATOR.local.md` is read from the data folder (`~/.chatgpt-auto/ORCHESTRATOR.local.md`), next to your other private files.
+- This repository is now the place to start: the README carries the full install, connecting Claude Code or Codex, running on macOS, Windows and Linux, how it works and CMDOP. The workspace repository holds only submodules.
+- `run.sh` uses the `.venv` next to the code and the data folder above; it no longer looks for a parent workspace. The LaunchAgent template has two placeholders, `/path/to/chatgpt-auto-mcp` and `/path/to/home`, filled by the `sed` line in the README.
+
+### Fixed
+- Sign-in and the worker start on Linux and Windows: the screen size is asked from Finder only on macOS. Before, `login.py` and `bot.py` stopped with `FileNotFoundError: osascript` there.
+- `run.sh` passes an absolute `CHATGPT_AUTO_ROOT` on, so a relative or quoted `~/...` override no longer puts the data into a nested folder.
+- README: create `~/Library/LaunchAgents` and the logs folder before loading the LaunchAgent; run `xvfb-run` with a screen as large as the browser window.
+- `requirements.txt` now pins compatible versions (`mcp>=1.30,<2`, `camoufox>=0.5.9,<0.6`, `pillow>=13`). A fresh install pulled `mcp` 2.x, which removed `FastMCP`, so the server did not start.
+
 ## [0.2.0] - 2026-12-04
 
 ### Added

@@ -1,6 +1,7 @@
-"""Shared Camoufox launcher: real macOS screen size, maximized window, persistent profile."""
+"""Shared Camoufox launcher: real screen size on macOS, maximized window, persistent profile."""
 import re
 import subprocess
+import sys
 
 from camoufox.fingerprints import Screen
 from camoufox.sync_api import Camoufox
@@ -12,14 +13,21 @@ PROFILE.mkdir(parents=True, exist_ok=True)
 
 
 def screen_size() -> tuple[int, int]:
-    """Logical macOS desktop size (same numbers a browser reports as screen.width/height)."""
-    out = subprocess.run(
-        ["osascript", "-e", 'tell application "Finder" to get bounds of window of desktop'],
-        capture_output=True, text=True,
-    ).stdout
-    nums = [int(n) for n in re.findall(r"-?\d+", out)]
-    if len(nums) == 4:
-        return nums[2] - nums[0], nums[3] - nums[1]
+    """Logical desktop size (same numbers a browser reports as screen.width/height).
+
+    macOS asks Finder; Linux and Windows have no osascript and use the default below.
+    """
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.run(
+                ["osascript", "-e", 'tell application "Finder" to get bounds of window of desktop'],
+                capture_output=True, text=True, timeout=10,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            out = ""
+        nums = [int(n) for n in re.findall(r"-?\d+", out)]
+        if len(nums) == 4:
+            return nums[2] - nums[0], nums[3] - nums[1]
     return 1728, 1117
 
 

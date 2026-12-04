@@ -20,9 +20,9 @@ STATUS, MODE, REPLIES, RESULTS = ROOT / "status.json", ROOT / "mode.json", ROOT 
 
 _HERE = Path(__file__).resolve()
 ORCHESTRATOR_INSTRUCTIONS = _HERE.with_name("ORCHESTRATOR.md").read_text(encoding="utf-8")
-# Your own rules for the orchestrator (tools, paths, research habits) go to ORCHESTRATOR.local.md: it is not tracked by git
-# and is appended to the shared instructions when present.
-_LOCAL = _HERE.with_name("ORCHESTRATOR.local.md")
+# Your own rules for the orchestrator (tools, paths, research habits) go to ORCHESTRATOR.local.md in the data folder
+# (~/.chatgpt-auto): it stays out of git and is appended to the shared instructions when present.
+_LOCAL = ROOT / "ORCHESTRATOR.local.md"
 if _LOCAL.is_file():
     ORCHESTRATOR_INSTRUCTIONS += "\n\n" + _LOCAL.read_text(encoding="utf-8")
 mcp = FastMCP("chatgpt-bot", instructions=ORCHESTRATOR_INSTRUCTIONS)

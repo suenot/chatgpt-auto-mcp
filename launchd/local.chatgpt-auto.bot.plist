@@ -4,14 +4,14 @@
 <dict>
   <key>Label</key><string>local.chatgpt-auto.bot</string>
   <key>ProgramArguments</key>
-  <array><string>/bin/sh</string><string>/path/to/chatgpt-auto/run.sh</string></array>
-  <key>WorkingDirectory</key><string>/path/to/chatgpt-auto</string>
+  <array><string>/bin/sh</string><string>/path/to/chatgpt-auto-mcp/run.sh</string></array>
+  <key>WorkingDirectory</key><string>/path/to/chatgpt-auto-mcp</string>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><false/>
   <key>ProcessType</key><string>Interactive</string>
   <key>EnvironmentVariables</key>
   <dict><key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin</string></dict>
-  <key>StandardOutPath</key><string>/path/to/chatgpt-auto/logs/launchd.log</string>
-  <key>StandardErrorPath</key><string>/path/to/chatgpt-auto/logs/launchd.log</string>
+  <key>StandardOutPath</key><string>/path/to/home/.chatgpt-auto/logs/launchd.log</string>
+  <key>StandardErrorPath</key><string>/path/to/home/.chatgpt-auto/logs/launchd.log</string>
 </dict>
 </plist>
