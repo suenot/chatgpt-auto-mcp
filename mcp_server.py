@@ -100,6 +100,8 @@ def chats() -> str:
     """All watched chats, one line each: mode, iterations, busy/awaiting/blocked. Cheap; call this first."""
     s = _status()
     out = [f"bot status at {s.get('at')}  pending commands: {len(s.get('pending', []))}"]
+    if s.get("needs_human"):
+        out.append(f"NEEDS A PERSON ({s['needs_human']}): sign in to ChatGPT in the browser window the bot opened; work resumes by itself")
     for t, c in s.get("chats", {}).items():
         flags = []
         if c.get("busy"): flags.append("busy")

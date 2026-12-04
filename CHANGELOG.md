@@ -4,6 +4,15 @@ ChatGPT Auto MCP: the browser worker (`bot.py`), the `task.py` CLI and the `chat
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-05
+
+### Changed
+- The browser runs hidden by default (headless Camoufox): no window takes space on your screen while the worker types and reads. Run `bot.py --show` or set `CHATGPT_AUTO_SHOW=1` to watch it as before.
+- The worker checks the ChatGPT session at start, after a page error and every 30 minutes. When ChatGPT is signed out or shows a bot check, it opens a visible window on ChatGPT and waits; once you have signed in, the window closes and the hidden worker goes on. Before, a signed-out page only showed up as repeated loop errors.
+
+### Added
+- `chats()` starts with `NEEDS A PERSON (login|challenge)` while the worker waits for you, from the new `needs_human` field in `status.json`.
+
 ## [0.3.0] - 2026-12-04
 
 ### Changed

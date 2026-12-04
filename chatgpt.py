@@ -100,6 +100,35 @@ RETRY_JS = """() => {
 }""" % VIS
 
 
+SESSION_JS = """async () => {
+  if (/just a moment|attention required|verify you are human/i.test(document.title || '')
+      || document.querySelector('#challenge-form, iframe[src*="challenges.cloudflare.com"]')) return 'challenge';
+  if (!/(^|\\.)chatgpt\\.com$/.test(location.hostname)) return 'login';
+  try {
+    const r = await fetch('/api/auth/session', {credentials: 'include', cache: 'no-store'});
+    if (!r.ok) return null;
+    const j = await r.json();
+    return j && j.user ? 'ok' : 'login';
+  } catch (e) { return null; }
+}"""
+
+
+def session_state(page) -> str | None:
+    """'ok' when signed in, 'login' when signed out, 'challenge' on a bot-check page, None when unknown.
+    Only the verdict leaves the page: the session JSON carries a token and is never returned."""
+    try:
+        r = page.evaluate(SESSION_JS)
+    except Exception:
+        return None
+    return r if r in ("ok", "login", "challenge") else None
+
+
+def needs_human(page) -> str | None:
+    """'login' or 'challenge' when only a person can go on; None when signed in or unknown."""
+    s = session_state(page)
+    return s if s in ("login", "challenge") else None
+
+
 def click_try_again(page) -> bool:
     """ChatGPT sometimes shows 'could not load this chat, try later' with a Try again button: click it like a person."""
     p = page.evaluate(RETRY_JS)

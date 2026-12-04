@@ -1,6 +1,8 @@
 """Collect replies from MCP tasks and continue chats in auto mode in one Camoufox tab.
 
-Run:  .venv/bin/python bot.py [--dry-run] [--only "research 2"]     Stop: touch STOP, or Ctrl+C
+Run:  .venv/bin/python bot.py [--dry-run] [--only "research 2"] [--show]     Stop: touch STOP, or Ctrl+C
+The browser runs hidden. A window opens only when ChatGPT needs a person (sign-in or a bot check), and closes
+again once that is done. --show (or CHATGPT_AUTO_SHOW=1) keeps the window visible the whole time.
 """
 from __future__ import annotations
 
@@ -74,6 +76,12 @@ REPLIES = ROOT / "replies"           # replies/<chat>/<n>.md = finished answers 
 BACKOFF = [60, 180, 600, 1200, 1800, 3600, 7200, 14400, 21600]
 SEND_RETRY_FOR = 30 * 60           # a "send" to a busy chat is retried for this many seconds
 LOG_FILE = ROOT / "logs" / "bot.log"
+SESSION_CHECK_EVERY = 30 * 60      # seconds between sign-in checks while all goes well
+SIGN_IN_RETRY = 5 * 60             # the sign-in window was closed unfinished: open it again after this long
+
+
+class NeedHuman(Exception):
+    """ChatGPT shows a sign-in page or a bot check: only a person can go on."""
 
 
 def log(*a):
@@ -123,6 +131,16 @@ class Bot:
         self.rng = random.Random()
         self.fails = 0
         self.loaded_at = time.time()
+        self.session_checked = 0.0
+
+    def check_session(self, force: bool = False):
+        """Raise NeedHuman when ChatGPT is signed out or shows a bot check. Cheap, but not run on every loop."""
+        if not force and time.time() - self.session_checked < SESSION_CHECK_EVERY:
+            return
+        self.session_checked = time.time()
+        why = cg.needs_human(self.page)
+        if why:
+            raise NeedHuman(why)
 
     def online(self) -> bool:
         try:
@@ -662,13 +680,20 @@ class Bot:
 
     # ---- main loop ---------------------------------------------------------
     def run(self):
-        self.page.goto(cg.HOME, wait_until="commit", timeout=60000)
-        self.page.wait_for_selector(cg.VCOMPOSER, timeout=60000)
+        self.page.goto(cg.HOME, wait_until="domcontentloaded", timeout=60000)
+        time.sleep(3)
+        self.check_session(force=True)
+        try:
+            self.page.wait_for_selector(cg.VCOMPOSER, timeout=60000)
+        except Exception:
+            self.check_session(force=True)
+            raise
         time.sleep(2)
         while True:
             if STOP_FILE.exists():
                 log("STOP file found, exiting"); return
             try:
+                self.check_session()
                 self.one_tab()
                 if time.time() - self.loaded_at > 3 * 3600 and not any(c.due for c in self.chats.values()):
                     log("hourly-ish reload of home to drop cached chat views")
@@ -687,20 +712,79 @@ class Bot:
                     time.sleep(self.rng.uniform(2, 5)); continue
                 self.visit(c)
                 time.sleep(self.rng.uniform(*DWELL))
+            except NeedHuman:
+                raise
             except Exception as e:                      # never die on a flaky network or a page glitch
                 log("loop error:", type(e).__name__, str(e).splitlines()[0][:150])
                 self.fails += 1
+                self.check_session(force=True)          # a signed-out page looks like a glitch from here
                 time.sleep(self.rng.uniform(10, 20))
+
+
+def mark_needs_human(why: str | None) -> None:
+    """Put the reason into status.json so chats() shows it; Bot.write_status drops it on the next heartbeat."""
+    try:
+        d = json.loads(STATUS_FILE.read_text())
+    except Exception:
+        d = {"chats": {}, "pending": []}
+    d["at"] = datetime.now().isoformat(timespec="seconds")
+    d["needs_human"] = why
+    tmp = STATUS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1))
+    os.replace(tmp, STATUS_FILE)
+
+
+def sign_in(why: str) -> bool:
+    """Show a window on ChatGPT and wait until the owner has signed in (or passed the check), then close it.
+    False when the STOP file appears meanwhile."""
+    log("ChatGPT needs a person (%s): opening a visible window" % why)
+    mark_needs_human(why)
+    try:
+        with launch(headless=False) as ctx:
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            try:
+                page.goto(cg.HOME, wait_until="domcontentloaded", timeout=60000)
+            except Exception as e:
+                log("sign-in window: home did not load:", str(e).splitlines()[0][:150])
+            while True:
+                if STOP_FILE.exists():
+                    log("STOP file found, exiting"); return False
+                time.sleep(5)
+                if not ctx.pages:
+                    log("sign-in window closed before signing in; opening it again in %d min" % (SIGN_IN_RETRY // 60))
+                    break
+                page = ctx.pages[-1]
+                if cg.session_state(page) == "ok":
+                    log("signed in, hiding the window")
+                    time.sleep(3)                   # let the site finish writing its cookies
+                    mark_needs_human(None)
+                    return True
+    except Exception as e:                          # no display (a server): sign in with login.py where there is one
+        log("cannot open the sign-in window (%s); trying again in %d min" % (str(e).splitlines()[0][:120], SIGN_IN_RETRY // 60))
+    for _ in range(SIGN_IN_RETRY):
+        if STOP_FILE.exists():
+            log("STOP file found, exiting"); return False
+        time.sleep(1)
+    return True
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--only", help="watch only the chat with this exact title")
+    ap.add_argument("--show", action="store_true", help="keep the browser window visible (default: hidden until ChatGPT needs a sign-in)")
     a = ap.parse_args()
-    log("start", "dry-run" if a.dry_run else "LIVE", "only=%s" % a.only)
-    with launch() as ctx:
-        Bot(ctx, a.dry_run, a.only).run()
+    show = a.show or os.environ.get("CHATGPT_AUTO_SHOW") == "1"
+    log("start", "dry-run" if a.dry_run else "LIVE", "only=%s" % a.only, "window=%s" % ("visible" if show else "hidden"))
+    while True:
+        with launch(headless=not show) as ctx:
+            try:
+                Bot(ctx, a.dry_run, a.only).run()
+                return
+            except NeedHuman as e:
+                why = str(e)
+        if not sign_in(why):
+            return
 
 
 if __name__ == "__main__":

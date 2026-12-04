@@ -1,4 +1,4 @@
-"""Shared Camoufox launcher: real screen size on macOS, maximized window, persistent profile."""
+"""Shared Camoufox launcher: real screen size on macOS, persistent profile, hidden (headless) unless asked to show."""
 import re
 import subprocess
 import sys
@@ -31,10 +31,11 @@ def screen_size() -> tuple[int, int]:
     return 1728, 1117
 
 
-def launch() -> Camoufox:
+def launch(headless: bool = False) -> Camoufox:
+    """headless=True runs the same browser with no window: the worker's default. Sign-in needs a window."""
     w, h = screen_size()
     return Camoufox(
-        headless=False,
+        headless=headless,
         os="macos",
         humanize=True,
         persistent_context=True,

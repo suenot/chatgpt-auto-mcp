@@ -1,6 +1,6 @@
 # ChatGPT Auto
 
-A local MCP server that lets Claude Code or Codex run many ChatGPT chats on your own ChatGPT subscription, with no API key. One Camoufox browser window types the prompts, waits until each answer is complete and checked, and hands it back to your agent. Your agent decides what to ask next.
+A local MCP server that lets Claude Code or Codex run many ChatGPT chats on your own ChatGPT subscription, with no API key. One Camoufox browser types the prompts, waits until each answer is complete and checked, and hands it back to your agent. Your agent decides what to ask next. The browser runs hidden: a window appears only when ChatGPT asks you to sign in or to pass a bot check, and goes away once you are through.
 
 Site: https://chatgpt-auto.suenot.com
 
@@ -41,6 +41,8 @@ The server reads `ORCHESTRATOR.md` and sends it to your agent as instructions. P
 touch ~/.chatgpt-auto/STOP    # clean stop
 ```
 
+The browser has no window while the worker runs. When ChatGPT signs you out or shows a bot check, the worker opens a window on ChatGPT, `chats()` starts with `NEEDS A PERSON`, and work goes on by itself once you have signed in; the window closes then. If you close the window without signing in, it opens again 5 minutes later. To watch the browser the whole time, run `.venv/bin/python bot.py --show` or set `CHATGPT_AUTO_SHOW=1` for `run.sh`.
+
 Start at login on macOS:
 
 ```sh
@@ -51,7 +53,7 @@ launchctl load ~/Library/LaunchAgents/local.chatgpt-auto.bot.plist
 
 On Windows, use `.venv\Scripts\python` instead of `.venv/bin/python` and start the worker with `.venv\Scripts\python bot.py` (`run.sh` is a POSIX shell script). Data goes to `%USERPROFILE%\.chatgpt-auto`.
 
-On a Linux server the browser needs a display: run the worker under a virtual one as large as the browser window, for example `xvfb-run -a -s "-screen 0 1728x1117x24" ./run.sh`, and sign in once through a display you can see (VNC, or sign in on a desktop and copy `~/.chatgpt-auto/profile/`).
+On a Linux server the worker needs no display, since the browser runs hidden. Signing in does need one: sign in once through a display you can see (VNC, or sign in on a desktop and copy `~/.chatgpt-auto/profile/`). If ChatGPT signs you out later, the worker cannot open its window there; it logs that, shows `NEEDS A PERSON` in `chats()` and tries again every 5 minutes until the profile is signed in.
 
 ## How it works
 
@@ -61,7 +63,7 @@ MCP tools: `new_chat`, `send`, `wait`, `pending`, `read`, `chats`, `handoff`, `d
 
 | File | What it does |
 |---|---|
-| `bot.py` | The worker: one Camoufox window and tab, types prompts, waits for complete answers, saves them |
+| `bot.py` | The worker: one hidden Camoufox tab, types prompts, waits for complete answers, saves them; opens a window only for sign-in |
 | `mcp_server.py` | The MCP server: talks to the worker only through files, never touches the browser |
 | `task.py` | The same commands from a shell: `new`, `send`, `status`, `result` |
 | `chatgpt.py`, `checks.py`, `humantype.py` | Page selectors, the answer checks, human-like typing |
