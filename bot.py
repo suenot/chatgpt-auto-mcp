@@ -217,7 +217,7 @@ class Bot:
         """Invalidate the old card BEFORE sending; ambiguous submit stays pending."""
         st = self.state.chat(c.id)
         st["reply_task"] = {"request_id": request_id,
-                            "prompt_sha256": cg.prompt_digest(text),
+                            **cg.task_digests(text),
                             "before_user_key": before.get("userKey"),
                             "user_key": None, "pending": True}
         st["awaiting_since"] = None
@@ -261,7 +261,8 @@ class Bot:
             return
         st = self.state.chat(c.id)
         task = st.get("reply_task")
-        request_id = task.get("request_id") if task and cg.matches_prompt(s, task) else None
+        matched = bool(task) and cg.matches_prompt(s, task)
+        request_id = task.get("request_id") if matched else None
         full = m["full"]
         n = st["replies"] = st.get("replies", 0) + 1
         d = REPLIES / self.slug(c.title); d.mkdir(parents=True, exist_ok=True)
@@ -270,7 +271,7 @@ class Bot:
         pictures = self.save_pictures(d / f"{n:04d}-img")
         tail = full[-400:]
         card = {"verified": True, "user_key": s["userKey"], "answer_key": s["lastKey"],
-                "request_id": request_id, "prompt_sha256": s["userHash"],
+                "request_id": request_id, "prompt_sha256": task["prompt_sha256"] if matched else s["userHash"],
                 "chat": c.title, "id": c.id, "n": n, "at": datetime.now().isoformat(timespec="seconds"), "chars": len(full), "iters": st["iters"],
                 "ends_with_question": "?" in tail, "code_chars": len(m["code"] or ""), "head": full[:300],
                 "tail": tail if len(full) > 700 else "", "file": str(path), "pictures": pictures}
@@ -466,7 +467,7 @@ class Bot:
                 self.write_status()
                 return {"status": "done", "chat_id": c.id, "chars": len(m["full"]),
                         "verified": True, "user_key": s["userKey"], "answer_key": s["lastKey"],
-                        "prompt_sha256": s["userHash"],
+                        "prompt_sha256": st["reply_task"]["prompt_sha256"] if cg.matches_prompt(s, st.get("reply_task", {})) else s["userHash"],
                         "request_id": st.get("reply_task", {}).get("request_id") if cg.matches_prompt(s, st.get("reply_task", {})) else None,
                         "file": str(f)}
             if not self.verified_answer(c, s):
@@ -514,7 +515,7 @@ class Bot:
         n = self.state.chat(new_id, title)
         n["effort"] = cfg.get("effort")
         n["tracked"] = not pin
-        n["reply_task"] = {"request_id": None, "prompt_sha256": cg.prompt_digest(prompt),
+        n["reply_task"] = {"request_id": None, **cg.task_digests(prompt),
                            "before_user_key": None, "user_key": None, "pending": True}
         if inherited_mode is not None:
             n["inherited_mode"] = inherited_mode
@@ -571,7 +572,13 @@ class Bot:
         if s2["effort"] in ("low", "medium", "high"):
             self.state.chat(c.id)["effort"] = s2["effort"]
         if not self.reply_matches(c, s2):
-            log("reply unverified", c.title)
+            log("reply unverified", c.title, "user_len=%d user_tail=%r" % (s2.get("userLen", -1), s2.get("userTail", "")))
+            if s2.get("userRaw"):
+                diag = ROOT / "logs" / "diag"
+                diag.mkdir(mode=0o700, parents=True, exist_ok=True)
+                f = diag / f"{c.id}.txt"
+                f.touch(mode=0o600)
+                f.write_text(s2["userRaw"])
             c.last_busy, c.due, c.sched_sig = None, None, None
             return
         c.last_busy = None

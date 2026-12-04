@@ -4,6 +4,14 @@ ChatGPT Auto MCP: the browser worker (`bot.py`), the `task.py` CLI and the `chat
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-05
+
+### Fixed
+- Replies to long prompts are saved again. ChatGPT folds a long message to its first lines plus "Show more", and in a long prompt its view can drop a line with a code-fence marker (```), so the worker never recognized its own message and left every such reply as "reply unverified". The worker now opens the folded message before reading it, and a task also keeps a digest that ignores code-fence markers; the rest of the text must still match exactly, so an old answer is still never taken for a new one. Tasks sent before this version keep the exact check.
+
+### Added
+- `CHATGPT_AUTO_DIAG=1` keeps the text of an unrecognized message in `logs/diag/<chat id>.txt` (readable by you only), to show why a reply stays unverified. The "reply unverified" log line now gives the message length and its last characters.
+
 ## [0.4.0] - 2026-12-05
 
 ### Changed

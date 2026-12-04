@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import logging
+import os
 import random
 import re
 import time
@@ -164,30 +165,72 @@ def prompt_digest(text: str) -> str:
     return hashlib.sha256(" ".join(text.split()).encode("utf-8")).hexdigest()
 
 
-def user_digest(text: str) -> str:
+# The chat view of a long message can drop a ``` line of the prompt (seen 2026-12-05 on
+# a 37k-char prompt), so its exact digest never matches. The loose digest ignores
+# code-fence markers only; every other character still has to match.
+FENCE = re.compile(r"```[\w+.#-]*")
+
+
+def loose_digest(text: str) -> str:
+    return prompt_digest(FENCE.sub(" ", text))
+
+
+def task_digests(text: str) -> dict:
+    return {"prompt_sha256": prompt_digest(text), "prompt_loose": loose_digest(text)}
+
+
+def user_clean(text: str) -> str:
     # The accessible message wrapper includes the ordinary UI heading.
     clean = re.sub(r"^(?:You said:|Вы сказали:)\s*", "", text.strip(), count=1)
     # Observed full prompt followed by the expanded/collapsed UI affordance.
     # Never accept a truncated prefix: the remaining digest must match exactly.
     clean = re.sub(r"\s+…\s+Show more$", "", clean)
-    return prompt_digest(clean)
+    # A long message that status() expanded ends with the collapse control.
+    return re.sub(r"\s+Show less$", "", clean)
+
+
+def user_digest(text: str) -> str:
+    return prompt_digest(user_clean(text))
 
 
 def matches_prompt(s: dict, task: dict) -> bool:
+    same = s.get("userHash") == task.get("prompt_sha256") or (
+        bool(task.get("prompt_loose")) and s.get("userHashLoose") == task["prompt_loose"])
     return bool(s.get("userKey") and s["userKey"] != task.get("before_user_key")
                 and (not task.get("user_key") or s["userKey"] == task["user_key"])
-                and s.get("userHash") == task.get("prompt_sha256"))
+                and same)
 
 
 def reply_signature(s: dict) -> tuple:
     return (s.get("lastKey"), s.get("userKey"), s.get("textLen"))
 
 
+# ChatGPT collapses a long user message to its first lines plus "Show more", so
+# its digest cannot match. Expand it (as a person would) and read it again.
+EXPAND_USER_JS = """() => {
+  %s
+  const users = [...document.querySelectorAll('[data-chatgpt-search-unit-key$=":user"]')].filter(vis);
+  const u = users[users.length - 1]; if (!u) return false;
+  const b = [...u.querySelectorAll('button, [role=button]')].filter(vis).filter(e => /^show more$/i.test((e.innerText || '').trim())).pop();
+  if (!b) return false;
+  b.click();
+  return true;
+}""" % VIS
+
+
 def status(page) -> dict:
     s = page.evaluate(STATUS_JS, COMPOSER)
+    if re.search(r"Show more\s*$", s.get("userText", "")) and page.evaluate(EXPAND_USER_JS):
+        time.sleep(0.6)
+        s = page.evaluate(STATUS_JS, COMPOSER)
+    tail = s.get("userText", "")
+    s["userTail"], s["userLen"] = tail[-24:], len(tail)
+    if os.environ.get("CHATGPT_AUTO_DIAG"):      # opt-in: keep the raw text to explain a digest mismatch
+        s["userRaw"] = tail
     s["idle"] = bool(s["composer"]) and any(b["l"] in IDLE_LABELS and not b["d"] for b in s["btns"]) \
         and not any(re.search("stop", b["l"] + b["t"], re.I) for b in s["btns"])
-    s["userHash"] = user_digest(s.pop("userText", ""))
+    clean = user_clean(s.pop("userText", ""))
+    s["userHash"], s["userHashLoose"] = prompt_digest(clean), loose_digest(clean)
     return s
 
 
@@ -365,7 +408,7 @@ def send_message(page, text: str, *, paste: bool = False, rng: random.Random | N
     if page.evaluate(COMPOSER_TEXT_JS, COMPOSER):
         return False                       # somebody's draft: never overwrite it
     before = status(page)
-    expected = {"before_user_key": before.get("userKey"), "prompt_sha256": prompt_digest(text)}
+    expected = {"before_user_key": before.get("userKey"), **task_digests(text)}
     if paste:
         insert_paragraphs(page, text)
     else:

@@ -29,10 +29,35 @@ class ReplyIdentityTest(unittest.TestCase):
         self.new=self.view('u2','a2','new task')
     def view(self,u,a,p,**extra):
         return dict(path='/c/abc',idle=True,role='assistant',lastKey=a,userKey=u,
-                    userHash=cg.prompt_digest(p),unitKeys=[u,a],textLen=20,draft='',**extra)
+                    userHash=cg.prompt_digest(p),userHashLoose=cg.loose_digest(p),unitKeys=[u,a],textLen=20,draft='',**extra)
     def test_prompt_normalization_never_accepts_prefix(self):
         self.assertEqual(cg.user_digest('You said:  new\n task … Show more'),cg.prompt_digest('new task'))
         self.assertNotEqual(cg.user_digest('new … Show more'),cg.prompt_digest('new task'))
+        self.assertEqual(cg.user_digest('You said: new\n task\nShow less'),cg.prompt_digest('new task'))
+        self.assertNotEqual(cg.user_digest('new Show less'),cg.prompt_digest('new task'))
+    def test_dropped_code_fence_matches_loosely_only(self):
+        prompt='port\n```ts\nconst a = 1;\n```\n- history is bars'
+        shown='port\n```ts\nconst a = 1;\n- history is bars'     # the chat view lost one fence line
+        self.worker.begin_task(self.c,prompt,self.old,'request')
+        seen=self.view('u2','a2',shown)
+        self.assertNotEqual(seen['userHash'],self.st['reply_task']['prompt_sha256'])
+        self.assertTrue(self.worker.reply_matches(self.c,seen))
+        self.assertFalse(self.worker.reply_matches(self.c,self.view('u2','a2','port const a = 1; - history')))
+        self.assertFalse(self.worker.reply_matches(self.c,{**seen,'userKey':'u1'}))
+        # A task saved before 0.4.1 has no loose digest: the exact rule still applies.
+        del self.st['reply_task']['prompt_loose']
+        self.assertFalse(self.worker.reply_matches(self.c,seen))
+    def test_loose_capture_card_is_accepted_by_server(self):
+        prompt='port\n```\ncode\n```\nend'
+        self.worker.begin_task(self.c,prompt,self.old,'request')
+        seen=self.view('u2','a2','port\n```\ncode\nend')
+        with patch.object(cg,'status',return_value=seen),patch.object(cg,'last_assistant',return_value={'key':'a2','userKey':'u2','full':'ported','code':None}),patch.object(self.worker,'save_pictures',return_value=[]):
+            self.worker.capture(self.c,cg.reply_signature(seen))
+        self.worker.write_status()
+        card=server._card('Task')
+        self.assertIsNotNone(card)
+        self.assertEqual(card['request_id'],'request')
+        self.assertEqual(card['prompt_sha256'],cg.prompt_digest(prompt))
     def test_old_visible_reply_rejected_after_send(self):
         self.worker.begin_task(self.c,'new task',self.old,'request')
         self.assertFalse(self.worker.reply_matches(self.c,self.old))
