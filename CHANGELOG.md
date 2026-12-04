@@ -4,6 +4,18 @@ ChatGPT Auto MCP: the browser worker (`bot.py`), the `task.py` CLI and the `chat
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-04
+
+### Added
+- README with install steps and a map of the files, and the MIT license: the repository is public now.
+- `ORCHESTRATOR.local.md`: your own orchestrator rules, untracked by git; `mcp_server.py` appends it to the shared instructions when present.
+
+### Changed
+- `ORCHESTRATOR.md` no longer carries the owner's own multi-model research setup; that moved to the local file, so the shared instructions fit anyone.
+- `run.sh` runs on Linux too: it keeps the Mac awake with `caffeinate` only where that command exists.
+- The LaunchAgent template uses `/path/to/chatgpt-auto` instead of a personal path; README shows the one-line `sed` that fills it in.
+- The whole history was rewritten before publishing: real chat titles in examples and docstrings became neutral ones, and personal paths became placeholders. Commit IDs changed; v0.1.0 points to the rewritten commit.
+
 ## [0.1.0] - 2026-12-04
 
 First versioned release. It sums up the work since 2026-11-29.

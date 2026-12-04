@@ -16,3 +16,6 @@ logs/dump-*.html
 mode.json
 tasks/
 console/
+
+# your own orchestrator rules, appended by mcp_server.py
+ORCHESTRATOR.local.md

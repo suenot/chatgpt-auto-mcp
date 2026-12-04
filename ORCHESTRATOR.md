@@ -24,32 +24,6 @@ MCP commands and collects replies.
   deployment, live trading, paid calls, credential changes, or other actions
   outside the owner's approved scope.
 
-## Independent multi-model research
-- The orchestrator may also delegate independent research to Google Gemini
-  using the existing GAIA workspace:
-  <your GAIA workspace>
-  Preferred user-requested model/mode: Neon, High reasoning.
-- Use Gemini alongside ChatGPT workers when a task is complex or ambiguous:
-  unclear first steps, root-cause hypotheses, research priorities,
-  architecture tradeoffs, experimental design, or independent review.
-  Ask for evidence, alternative hypotheses, risks, and a prioritized plan.
-  Send independent research questions, not the first model's conclusions.
-- Run research in parallel across models when supported. Respect GAIA's
-  single Google session rule; do not start competing sessions on its
-  browser profile. Use its documented supported interface; verify the actual
-  model/mode before submission. If text research or Neon High reasoning
-  cannot be verified, report the blocker; do not silently substitute a
-  different model or claim that Gemini ran.
-- Delegate research only, not execution authority. Share the minimum
-  necessary non-secret context; never send credentials, tokens, private
-  account data, or raw sensitive logs to another model. Respect the owner's
-  data, cost and access constraints.
-- Compare results from independent models, validate claims against source
-  code, documentation and data, then choose and assign the next concrete
-  step. Disagreement triggers targeted verification, not majority voting.
-  Record the research question, source/model, evidence, uncertainties and
-  orchestrator's decision in the workstream status.
-
 ## Context hygiene
 State lives in files (for example chats/<name>/brief.md or the project's
 console/). A fresh orchestrator starts from those briefs. Use short cards
