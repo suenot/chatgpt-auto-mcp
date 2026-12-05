@@ -70,5 +70,26 @@ class OrchestrationTest(unittest.TestCase):
         self.assertEqual(restarted.mode_of(restarted.chats["successor"]), "manual")
 
 
+    def test_retried_command_does_not_starve_fresh_ones(self):
+        inbox, results = bot.STATE_FILE.parent / "inbox", bot.STATE_FILE.parent / "results"
+        inbox.mkdir()
+        ran = []
+
+        def run(cmd):
+            ran.append(cmd["id"])
+            return {"status": "retry"} if cmd["id"] == "a-read" else {"status": "done"}
+
+        # The read was queued first and keeps coming back; the new chat queued after it must still run.
+        (inbox / "a-read.json").write_text('{"id": "a-read", "kind": "read", "title": "Task 1", "not_before": 1}')
+        (inbox / "b-new.json").write_text('{"id": "b-new", "kind": "new_chat", "title": "Task 2"}')
+        with patch.object(bot, "INBOX", inbox), patch.object(bot, "RESULTS", results), \
+             patch.object(self.worker, "run_command", side_effect=run):
+            self.worker.process_inbox()
+            self.assertEqual(ran, ["b-new"])
+            self.worker.process_inbox()
+            self.assertEqual(ran, ["b-new", "a-read"])
+        self.assertTrue((inbox / "a-read.json").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

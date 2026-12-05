@@ -392,6 +392,30 @@ def clear_draft(page) -> None:
     time.sleep(0.5)
 
 
+def insert_checked(page, text: str) -> None:
+    """Insert text into the empty composer, then check the composer holds that text before anyone presses Enter.
+
+    A line-by-line insert of a long prompt takes minutes, and meanwhile the page has put an older copy of the
+    draft back into the composer (seen 2026-12-05: sent messages held the prompt's first 12-15k characters up to
+    four times, then the rest). A composer that holds more than the prompt is cleared and filled again; after
+    three tries nothing is sent. Small differences (how the composer shows markup) are sent as before."""
+    want = len(" ".join(text.split()))
+    for attempt in range(1, 4):
+        insert_paragraphs(page, text)
+        got = page.evaluate(COMPOSER_TEXT_JS, COMPOSER) or ""
+        if prompt_digest(got) == prompt_digest(text) or loose_digest(got) == loose_digest(text):
+            return
+        n = len(" ".join(got.split()))
+        if n <= want * 1.02:
+            log.warning("composer text differs a little from the prompt (%d vs %d chars); sending", n, want)
+            return
+        log.warning("composer holds %d chars for a %d-char prompt (an old draft came back), try %d: clearing", n, want, attempt)
+        clear_draft(page)
+        if page.evaluate(COMPOSER_TEXT_JS, COMPOSER):
+            break
+    raise RuntimeError("the composer kept extra text; not sending")
+
+
 def pace() -> None:
     """Wait until MIN_GAP seconds have passed since our last sent message."""
     left = _last_sent[0] + MIN_GAP - time.time()
@@ -410,7 +434,7 @@ def send_message(page, text: str, *, paste: bool = False, rng: random.Random | N
     before = status(page)
     expected = {"before_user_key": before.get("userKey"), **task_digests(text)}
     if paste:
-        insert_paragraphs(page, text)
+        insert_checked(page, text)
     else:
         type_human(page, text, rng)
     time.sleep(rng.uniform(0.4, 1.6))      # reread before sending
@@ -524,7 +548,9 @@ def create_chat(page, prompt: str, rng: random.Random | None = None) -> tuple[st
             raise RuntimeError(f"could not set best model / max effort, not sending: {cfg}")
     pace()
     page.locator(VCOMPOSER).first.click()
-    insert_paragraphs(page, prompt)
+    if page.evaluate(COMPOSER_TEXT_JS, COMPOSER):
+        clear_draft(page)                  # a draft the home page kept from an earlier visit: never send it along
+    insert_checked(page, prompt)
     time.sleep(rng.uniform(2.0, 6.0))      # skim the pasted text
     page.keyboard.press("Enter")
     _last_sent[0] = time.time()

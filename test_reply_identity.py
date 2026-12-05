@@ -9,6 +9,25 @@ import bot
 import chatgpt as cg
 import mcp_server as server
 
+class ComposerCheckTest(unittest.TestCase):
+    """A composer that got an old draft back is cleared and refilled; nothing extra is ever sent."""
+    def run_insert(self, views):
+        page = SimpleNamespace(evaluate=lambda *a: views.pop(0))
+        with patch.object(cg, 'insert_paragraphs') as ins, patch.object(cg, 'clear_draft') as clr:
+            cg.insert_checked(page, 'line one\nline two')
+        return ins.call_count, clr.call_count
+
+    def test_clean_insert_is_sent(self):
+        self.assertEqual(self.run_insert(['line one\nline two']), (1, 0))
+
+    def test_extra_copy_is_cleared_and_refilled(self):
+        self.assertEqual(self.run_insert(['line one line one\nline two', '', 'line one\nline two']), (2, 1))
+
+    def test_extra_copy_that_stays_is_not_sent(self):
+        with self.assertRaises(RuntimeError):
+            self.run_insert(['line one line one\nline two', ''] * 3)
+
+
 class ReplyIdentityTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))

@@ -242,6 +242,41 @@ class Bot:
                 return False
         return True
 
+    def explain_unverified(self, c: Chat, s: dict, where: str):
+        """Log why a finished-looking reply is not taken; with CHATGPT_AUTO_DIAG keep the message text too."""
+        task = self.state.chat(c.id).get("reply_task") or {}
+        why = ("path" if s.get("path") != f"/c/{c.id}" else "not idle" if not s.get("idle")
+               else "role=%s" % s.get("role") if s.get("role") != "assistant"
+               else "no keys" if not (s.get("lastKey") and s.get("userKey"))
+               else "prompt digest differs" if task.get("pending") and not cg.matches_prompt(s, task)
+               else "unstable page")
+        log("reply unverified", c.title, where, why, "user_len=%d user_tail=%r" % (s.get("userLen", -1), s.get("userTail", "")))
+        if s.get("userRaw"):
+            diag = ROOT / "logs" / "diag"
+            diag.mkdir(mode=0o700, parents=True, exist_ok=True)
+            f = diag / f"{c.id}.txt"
+            f.touch(mode=0o600)
+            f.write_text(s["userRaw"])
+
+    def read_single_turn(self, c: Chat, s: dict, cmd: dict) -> dict:
+        """Save the answer of a chat that has one question and one finished answer, even when the question's text does
+        not match the prompt we meant to send (a prompt that went out with extra copies of its start). One turn means no
+        older answer can be taken for this one; the result says verified=false so the orchestrator checks it by hand."""
+        if s.get("path") != f"/c/{c.id}" or not s.get("idle") or s.get("role") != "assistant" or s.get("nUnits") != 2:
+            self.explain_unverified(c, s, "read single turn")
+            return {"status": "failed", "error": "not a finished one-turn chat (units=%s role=%s idle=%s)" % (s.get("nUnits"), s.get("role"), s.get("idle"))}
+        m = cg.last_assistant(self.page)
+        after = cg.status(self.page)
+        if not m or m.get("key") != s["lastKey"] or cg.reply_signature(after) != cg.reply_signature(s):
+            return {"status": "retry"}
+        d = REPLIES / self.slug(c.title); d.mkdir(parents=True, exist_ok=True)
+        f = d / ("read-unverified-" + cmd.get("id", str(time.time_ns())) + ".md")
+        f.write_text(m["full"])
+        log("read single turn", c.title, "chars=%d user_len=%d (prompt not matched)" % (len(m["full"]), s.get("userLen", -1)))
+        return {"status": "done", "chat_id": c.id, "chars": len(m["full"]), "verified": False,
+                "reason": "one-turn chat; its question does not match the prompt digest", "user_len": s.get("userLen"),
+                "user_key": s["userKey"], "answer_key": s["lastKey"], "file": str(f)}
+
     def verified_answer(self, c: Chat, s: dict):
         if not self.reply_matches(c, s):
             return None
@@ -346,13 +381,17 @@ class Bot:
         if not INBOX.exists() or any(c.due and c.due <= time.time() + 15 and c.blocked_until <= time.time() for c in self.chats.values()):
             return
         now = time.time()
+        ready = []
         for f in sorted(INBOX.glob("*.json")):
             try:
                 cmd = json.loads(f.read_text())
             except Exception as e:
                 log("inbox: bad file", f.name, str(e)[:80]); f.rename(f.with_suffix(".bad")); continue
-            if cmd.get("not_before", 0) > now:
-                continue
+            if cmd.get("not_before", 0) <= now:
+                ready.append((cmd.get("not_before", 0), f.name, f, cmd))
+        # Fresh commands first, then retries in the order they became due: a command that keeps
+        # coming back (a read of a chat that stays unverified) must not starve the queue behind it.
+        for _, _, f, cmd in sorted(ready, key=lambda r: (r[0], r[1]))[:1]:
             (INBOX / "done").mkdir(exist_ok=True); RESULTS.mkdir(exist_ok=True)
             os.replace(f, INBOX / "done" / f.name)          # taken: never run twice, even if the bot dies mid-way
             cid = cmd.get("id", f.stem)
@@ -454,7 +493,10 @@ class Bot:
                 return {"status": "retry"}
             if kind == "read":
                 m = self.verified_answer(c, s)
+                if not m and cmd.get("accept_single_turn"):
+                    return self.read_single_turn(c, s, cmd)
                 if not m:
+                    self.explain_unverified(c, s, "read")
                     return {"status": "retry"}
                 if st.get("card_sig") != list(cg.reply_signature(s)) or st.get("reply_task", {}).get("pending"):
                     self.capture(c, cg.reply_signature(s))
@@ -561,6 +603,8 @@ class Bot:
             sig = str(sorted((b["l"], b["t"]) for b in s2["btns"]))
             if c.last_busy is None:
                 log("busy", c.title, sig)
+            if s2["idle"]:
+                log("unstable", c.title, "sig1=%s sig2=%s" % (cg.reply_signature(s), cg.reply_signature(s2)))
             c.last_busy, c.due, c.sched_sig = now, None, None
             return
         if s2["role"] != "assistant":
@@ -572,13 +616,7 @@ class Bot:
         if s2["effort"] in ("low", "medium", "high"):
             self.state.chat(c.id)["effort"] = s2["effort"]
         if not self.reply_matches(c, s2):
-            log("reply unverified", c.title, "user_len=%d user_tail=%r" % (s2.get("userLen", -1), s2.get("userTail", "")))
-            if s2.get("userRaw"):
-                diag = ROOT / "logs" / "diag"
-                diag.mkdir(mode=0o700, parents=True, exist_ok=True)
-                f = diag / f"{c.id}.txt"
-                f.touch(mode=0o600)
-                f.write_text(s2["userRaw"])
+            self.explain_unverified(c, s2, "visit")
             c.last_busy, c.due, c.sched_sig = None, None, None
             return
         c.last_busy = None

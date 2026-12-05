@@ -4,6 +4,16 @@ ChatGPT Auto MCP: the browser worker (`bot.py`), the `task.py` CLI and the `chat
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-05
+
+### Fixed
+- A new chat no longer sends an old prompt along with the new one. ChatGPT keeps the text of an unsent message on its start page and puts it back into the empty message box; the worker then typed the new prompt after it, so a chat got two or more prompts glued together and answered the first one (seen on 2026-12-05: the chat for one task answered the task sent before it). The worker now empties the message box before typing and, after typing, checks that the box holds exactly the prompt. A box with more text than the prompt is emptied and typed again; after three failed tries nothing is sent and the command fails.
+- A stuck read no longer blocks the queue. A command that comes back for a retry (a read of a reply the worker cannot recognize yet) used to sort ahead of fresh commands, so new chats waited behind it for an hour. Fresh commands now run first, then retries in the order they became due.
+
+### Added
+- `read` commands written to the inbox can carry `"accept_single_turn": true`. For a chat with exactly one question and one finished answer, the worker then saves the answer even when the question does not match the prompt it meant to send, marks the result `"verified": false` with the reason and the question length, and leaves the check to you. One question means no older answer can be mistaken for this one.
+- The "reply unverified" log line names the reason (wrong page, not finished, no message keys, prompt digest differs, page still changing).
+
 ## [0.4.1] - 2026-12-05
 
 ### Fixed
