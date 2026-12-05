@@ -4,6 +4,14 @@ ChatGPT Auto MCP: the browser worker (`bot.py`), the `task.py` CLI and the `chat
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-05
+
+### Fixed
+- A new chat is renamed again when the sidebar menu misses a click. The rename step used to fail on one missed click, which left a chat that had its prompt and was answering but was not tracked, so its answer could not be read (seen three times on 2026-12-05 for one task). The worker now tries the rename three times, closing any open menu between tries, before the command fails.
+
+### Added
+- An `adopt` inbox command: `{"kind": "adopt", "chat_id": "<id>", "title": "<title>"}`. It renames a chat that a failed `new_chat` left behind (the error names its id) and tracks it, so a `read` with `"accept_single_turn": true` can save its answer. The prompt digest of such a chat is unknown, so its answers are always saved as unverified.
+
 ## [0.4.2] - 2026-12-05
 
 ### Fixed

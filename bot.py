@@ -433,6 +433,13 @@ class Bot:
             self.state.save()
             return {"status": "done", "chat_id": new_id, "title": title, "pinned": pin,
                     "prompt_sha256": cg.prompt_digest(prompt), "reply_pending": True}
+        if kind == "adopt":
+            chat_id, title = cmd.get("chat_id", "").strip(), cmd.get("title", "").strip()
+            if not chat_id or not title:
+                return {"status": "failed", "error": "chat_id or title missing"}
+            if self.dry:
+                return {"status": "dry-run"}
+            return self.adopt(chat_id, title)
         if kind == "send":
             c = next((c for c in self.chats.values() if c.title.lower() == cmd["title"].strip().lower()), None)
             if not c:
@@ -546,7 +553,7 @@ class Bot:
             else:
                 raise RuntimeError("new chat row did not appear in sidebar")
             time.sleep(self.rng.uniform(4, 9))
-            cg.rename_chat(page, new_id, title)
+            self.rename_with_retry(new_id, title)
             if pin:
                 cg.pin_chat(page, new_id)
                 time.sleep(2)
@@ -565,6 +572,48 @@ class Bot:
         if not self.only or title == self.only:
             self.chats[new_id] = Chat(new_id, title)
         return new_id, cfg
+
+    def rename_with_retry(self, chat_id: str, title: str, attempts: int = 3) -> None:
+        """Rename through the sidebar menu. Its menu button sometimes misses a click, which used to leave a chat that
+        was created and asked but not tracked; try again a few times before giving up."""
+        for attempt in range(1, attempts + 1):
+            try:
+                cg.rename_chat(self.page, chat_id, title)
+                if cg.row_title(self.page, chat_id) == title:
+                    return
+                log("rename not applied", chat_id, "attempt %d" % attempt)
+            except Exception as e:
+                log("rename failed", chat_id, "attempt %d:" % attempt, str(e).splitlines()[0][:120])
+            try: self.page.keyboard.press("Escape")
+            except Exception: pass
+            time.sleep(self.rng.uniform(2, 5))
+
+    def adopt(self, chat_id: str, title: str) -> dict:
+        """Track a chat that was created and asked but not renamed (a failed new_chat names its id), so its answer can be
+        read with a read command. The prompt digest is unknown here, so reads go through accept_single_turn."""
+        if chat_id in self.chats or self.state.d.get(chat_id, {}).get("tracked"):
+            return {"status": "failed", "error": f"chat {chat_id} is already watched"}
+        if any(c.title == title for c in self.chats.values()):
+            return {"status": "failed", "error": f"a watched chat named {title!r} already exists"}
+        if not cg.row_title(self.page, chat_id):
+            cg.visit_chat(self.page, chat_id, self.rng)
+            for _ in range(30):
+                if cg.row_title(self.page, chat_id): break
+                time.sleep(1)
+            else:
+                return {"status": "failed", "error": f"chat {chat_id} is not in the sidebar"}
+        self.rename_with_retry(chat_id, title)
+        if cg.row_title(self.page, chat_id) != title:
+            return {"status": "failed", "error": f"chat {chat_id} was not renamed"}
+        n = self.state.chat(chat_id, title)
+        n["title"], n["tracked"] = title, True
+        # No digest of the prompt is known, so no answer counts as verified; read with accept_single_turn.
+        n["reply_task"] = {"request_id": None, "pending": True, "adopted": True}
+        self.state.save()
+        if not self.only or title == self.only:
+            self.chats[chat_id] = Chat(chat_id, title)
+        self.write_status()
+        return {"status": "done", "chat_id": chat_id, "title": title}
 
     # ---- one visit -------------------------------------------------------
     def visit(self, c: Chat):
