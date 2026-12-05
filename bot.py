@@ -579,9 +579,12 @@ class Bot:
         for attempt in range(1, attempts + 1):
             try:
                 cg.rename_chat(self.page, chat_id, title)
-                if cg.row_title(self.page, chat_id) == title:
+                actual = cg.row_title(self.page, chat_id)
+                if actual == title:
                     return
-                log("rename not applied", chat_id, "attempt %d" % attempt)
+                try: rows = cg.row_count(self.page, chat_id)
+                except Exception: rows = -1
+                log("rename not applied", chat_id, "attempt %d" % attempt, "title=%r rows=%d" % ((actual or "")[:60], rows))
             except Exception as e:
                 log("rename failed", chat_id, "attempt %d:" % attempt, str(e).splitlines()[0][:120])
             try: self.page.keyboard.press("Escape")

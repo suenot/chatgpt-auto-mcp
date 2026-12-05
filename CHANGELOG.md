@@ -4,6 +4,12 @@ ChatGPT Auto MCP: the browser worker (`bot.py`), the `task.py` CLI and the `chat
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-05
+
+### Fixed
+- A rename no longer types into the message box. When the sidebar menu missed its click, the rename step typed the new title and pressed Enter wherever the focus was, which could send the title to the chat as a message. The worker now types only when the rename field has focus; otherwise it closes the menu and tries again.
+- A rename that does not take now logs the title the sidebar shows and how many rows carry the chat's id, so the next failure can be traced (an adopted chat failed three renames on 2026-12-05 without a clue why).
+
 ## [0.5.0] - 2026-12-05
 
 ### Fixed

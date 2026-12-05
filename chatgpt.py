@@ -494,6 +494,10 @@ def row(page, chat_id: str):
     return page.locator(f'[data-sidebar-archive-chatgpt-id="{chat_id}"]').first
 
 
+def row_count(page, chat_id: str) -> int:
+    return page.locator(f'[data-sidebar-archive-chatgpt-id="{chat_id}"]').count()
+
+
 def row_title(page, chat_id: str) -> str | None:
     r = row(page, chat_id)
     return r.get_attribute("aria-label") if r.count() else None
@@ -509,8 +513,20 @@ def _menu_click(page, chat_id: str, item: str) -> None:
     time.sleep(0.8)
 
 
+def focused_element(page) -> dict | None:
+    """Tag, role and editability of the element that has keyboard focus."""
+    return page.evaluate("""() => { const e = document.activeElement;
+        return e ? {tag: e.tagName, editable: !!e.isContentEditable, id: e.id || ''} : null; }""")
+
+
 def rename_chat(page, chat_id: str, new_title: str) -> None:
     _menu_click(page, chat_id, "Rename")
+    # Type only into the rename field. A missed menu click leaves focus on the message box, and typing there
+    # followed by Enter would send the title to the chat as a message.
+    focus = focused_element(page)
+    if not focus or focus.get("tag") != "INPUT":
+        page.keyboard.press("Escape")
+        raise RuntimeError(f"rename field not focused: {focus!r}")
     page.keyboard.press("Meta+a")
     type_human(page, new_title)
     time.sleep(0.5)
